@@ -49,6 +49,68 @@ cash (net of pending orders and transaction fees) must cover every buy.
   and Docker, so it is left to the submitter; the protocol smoke test above
   (hello/batch/done on stdin) was verified locally.
 
+### Parameter reference
+
+Exact constants from `main.py` (the harness order cap can only shrink a
+stake, never raise it; a capped stake under 0.01 SOL is skipped entirely):
+
+| | Tier A (quality) | Tier B (filler) |
+|---|---|---|
+| Real-reserve trigger | ≥ 4.5 SOL | ≥ 2.5 SOL, only while behind pace |
+| Coin age at crossing | ≤ 900 slots, must be known | ≤ 1,500 slots, unknown age allowed |
+| Distinct buyers | ≥ 4 | ≥ 3 |
+| Largest single buy / buy volume | 10–38% | ≤ 55% (no minimum) |
+| Creator buys / buy volume | ≤ 45% | ≤ 60% |
+| Sells / total volume | ≤ 25% | no cap |
+| Stake cap | 0.06 SOL | 0.02 SOL |
+| Buy slippage limit | 1,200 bps (12%) | 1,000 bps (10%) |
+
+Both tiers are vetoed if the creator has already sold or no buy volume has
+been observed. "Behind pace" means distinct mints traded so far is below
+`24 × elapsed_slots / 48,000`, elapsed from the first batch's slot. Exits
+sell the whole position: take-profit +32%, stop-loss −10%, trailing exit
+12% below the tracked peak once the current return is at least +18%, or a
+500-slot time stop, all with a 10,000 bps sell-slippage limit.
+
+### Risks and edge cases
+
+- **One shot per coin, no re-entry.** The crossing is consumed the first
+  time it is evaluated — including when Tier B is evaluated early (behind
+  pace at 2.5 SOL) and fails, which forfeits a later Tier A look, and when
+  a qualifying buy is then dropped for cash, position-slot, or order-cap
+  reasons. After an exit the coin is never bought again.
+- **Wallet count is not people count.** Flow statistics are cumulative
+  from first sighting and never decay, so a bundler splitting buys across
+  wallets can look "distributed", and early benign flow keeps diluting
+  later sell pressure in the fractions above.
+- **Triggers are not fill prices.** Decisions use the batch's spot price;
+  execution latency plus the wide sell-slippage limit mean a −10% stop can
+  fill materially worse, and the trailing rule only fires while the return
+  is still ≥ +18% — a fall from the peak that drops below that first is
+  left to the stop-loss or time stop. The time stop counts from when the
+  position is first tracked, which can lag the actual fill.
+- **Pace counts orders, not fills.** A mint is marked traded when its buy
+  order is emitted, so a buy that fails on slippage still counts toward
+  the pace target and can switch Tier B off early. Candidates are also
+  only considered in batches that carry an event for that mint, and exits
+  are skipped while a sell is pending or the curve is complete.
+
+### Local verification
+
+```sh
+python3 test_main.py   # expect: all tests passed
+grep -nE '^(TIER_|MIN_STAKE|TAKE_PROFIT|STOP_LOSS|TRAIL_|MAX_HOLD_SLOTS|SELL_SLIPPAGE_BPS|PACE_)' main.py
+```
+
+The first command runs the four synthetic tests (distributed-buying entry
+at the 1%-of-reserve cap, dominant-buyer rejection, take-profit/stop-loss
+exits, time-stop exit) with no harness or network; note it is run without
+the `-P -s` flags used for `main.py` below, since the test imports `main`
+as a module. The second prints every strategy constant so the table above
+can be checked against the code line by line. Neither validates PnL,
+Tier B pace behaviour, or the trailing stop against a real replay — that
+still needs the kit's transcript grading.
+
 ## Run it
 
 ```sh
